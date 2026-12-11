@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Member Portal</title>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+<style>
+:root{--g:#1e8449;--g2:#27ae60;--bg:#f2f5f3;--card:#fff;--tx:#1d2b24;--mut:#6b7a72;--red:#e74c3c;--bd:#e1e8e4}
+@media (prefers-color-scheme:dark){:root{--bg:#121a16;--card:#1b2620;--tx:#e8f0ec;--mut:#9fb0a7;--bd:#2b3a32}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--tx)}
+header{background:linear-gradient(135deg,var(--g),var(--g2));color:#fff;padding:18px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+header h1{font-size:1.05rem;margin:0}header small{opacity:.85}
+main{max-width:920px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}
+.card h2{font-size:1rem;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}@media(min-width:700px){.grid{grid-template-columns:repeat(4,1fr)}}
+.stat{background:var(--bg);border-radius:10px;padding:10px}.stat span{display:block;font-size:.75rem;color:var(--mut)}.stat b{font-size:1.1rem}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{padding:8px 6px;text-align:left;border-bottom:1px solid var(--bd);white-space:nowrap}th{color:var(--mut);font-weight:600}
+.ok{color:var(--g2);font-weight:600}.bad{color:var(--red);font-weight:600}small{color:var(--mut)}
+button,input{font:inherit}input{width:100%;padding:11px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);margin-bottom:10px}
+button{border:0;border-radius:8px;padding:10px 14px;cursor:pointer;background:var(--g);color:#fff;font-weight:600}
+button.light{background:rgba(255,255,255,.2)}button:disabled{opacity:.6}
+#login{max-width:380px;margin:12vh auto 0}#err{color:var(--red);min-height:1.2em;margin:0 0 10px;font-size:.9rem}
+.empty{color:var(--mut);padding:6px 0}
+</style>
+</head>
+<body>
+<div id="login" class="card" hidden>
+  <h2>Member Portal</h2>
+  <p style="color:var(--mut);margin-top:0">Sign in to see your contributions.</p>
+  <input id="email" type="email" placeholder="Email" autocomplete="username">
+  <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
+  <p id="err"></p>
+  <button id="loginBtn" style="width:100%">Sign in</button>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <div><h1 id="hName">Member</h1><small id="hSub"></small></div>
+    <div><button class="light" id="pdfBtn">Download statement</button> <button class="light" id="outBtn">Sign out</button></div>
+  </header>
+  <main>
+    <div class="card"><div class="grid" id="stats"></div></div>
+    <div class="card"><h2>My contributions</h2><div class="wrap" id="contribs"></div></div>
+    <div class="card"><h2>My loans</h2><div class="wrap" id="loans"></div></div>
+    <div class="card"><h2>My repayments</h2><div class="wrap" id="repays"></div></div>
+    <p style="text-align:center"><small id="upd"></small></p>
+  </main>
+</div>
+
+<script>
+(function(){
+'use strict';
+const cfg=window.SUPABASE_CONFIG||{};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=v=>'¢'+(parseFloat(v)||0).toFixed(2);
+const fdate=d=>{if(!d)return '-';const x=new Date(d);return isNaN(x)?d:x.toLocaleDateString('en-GB');};
+const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fmonth=ym=>(ym&&ym.length>=7)?MN[parseInt(ym.slice(5,7),10)-1]+' '+ym.slice(0,4):'-';
+if(!cfg.url||!cfg.anonKey||/YOUR-/.test(cfg.url+cfg.anonKey)){document.body.innerHTML='<p style="padding:20px">Set your Supabase details in config.js first.</p>';return;}
+const sb=supabase.createClient(cfg.url,cfg.anonKey);
+let D=null;
+
+function show(which){$('login').hidden=which!=='login';$('app').hidden=which!=='app';}
+function statusHtml(s){
+  if(!s||!s.tracked)return '-';
+  if(s.full)return '<span class="ok">Fully paid</span>';
+  return '<span class="bad">Not fully paid</span><br><small>Paid '+money(s.paid)+' of '+money(s.expected)+' (balance '+money(s.balance)+')</small>';
+}
+function table(heads,rows,emptyMsg){
+  if(!rows.length)return '<div class="empty">'+emptyMsg+'</div>';
+  return '<table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+function render(){
+  const m=D.member||{};
+  $('hName').textContent=m.name||'Member';
+  $('hSub').textContent='Member ID: '+(m.id||'');
+  const stats=[['Shares held',D.shares],['Monthly contribution',D.sharePrice==null?'Not set':money(D.monthly)],['Total contributed',money(D.totalContributions)]];
+  if(D.interest&&D.interest.on)stats.push(['Interest gained',money(D.interest.gained)]);
+  $('stats').innerHTML=stats.map(s=>'<div class="stat"><span>'+s[0]+'</span><b>'+esc(s[1])+'</b></div>').join('');
+  $('contribs').innerHTML=table(['Date','Month','Amount','Type','Status'],
+    (D.contributions||[]).map(c=>[fdate(c.date),fmonth(c.month),money(c.amount),esc(c.paymentType),statusHtml(c.status)]),'No contributions recorded yet.');
+  $('loans').innerHTML=table(['Loan','Amount','Rate','Start','Due','Status','Balance'],
+    (D.loans||[]).map(l=>[esc(l.id),money(l.amount),esc(l.interestRate)+'%',fdate(l.startDate),fdate(l.dueDate),esc(l.status),money(l.currentBalance)]),'No loans.');
+  $('repays').innerHTML=table(['Date','Loan','Amount','Type'],
+    (D.repayments||[]).map(r=>[fdate(r.date),esc(r.loanId),money(r.amount),esc(r.paymentType)]),'No repayments.');
+  $('upd').textContent=D.updatedAt?'Last updated '+new Date(D.updatedAt).toLocaleString():'';
+}
+async function load(user){
+  const {data,error}=await sb.from('member_portal').select('data').eq('user_id',user.id).maybeSingle();
+  if(error){$('err').textContent=error.message;show('login');return;}
+  if(!data){await sb.auth.signOut();$('err').textContent='No member record is linked to this login yet. Please contact your administrator.';show('login');return;}
+  D=data.data;render();show('app');
+}
+function pdf(){
+  const {jsPDF}=window.jspdf;const doc=new jsPDF({unit:'mm',format:'a4'});const m=D.member||{};
+  doc.setFontSize(16);doc.text('Member Statement',14,16);
+  doc.setFontSize(10);doc.text('Name: '+(m.name||''),14,24);doc.text('Member ID: '+(m.id||''),14,29);doc.text('Generated: '+new Date().toLocaleDateString('en-GB'),14,34);
+  let y=40;
+  const lines=['Shares held: '+D.shares,'Monthly contribution: '+(D.sharePrice==null?'Not set':money(D.monthly)),'Total contributed: '+money(D.totalContributions)];
+  if(D.interest&&D.interest.on)lines.push('Interest gained: '+money(D.interest.gained)+' ('+(D.interest.percent||0).toFixed(1)+'% of total interest)');
+  lines.forEach(t=>{doc.text(t,14,y);y+=5;});y+=2;
+  const body=(D.contributions||[]).map(c=>{const s=c.status;let st='-';if(s&&s.tracked)st=s.full?'Fully paid':'NOT FULLY PAID (paid '+money(s.paid)+' of '+money(s.expected)+', balance '+money(s.balance)+')';return [fdate(c.date),fmonth(c.month),money(c.amount),c.paymentType||'',st];});
+  doc.autoTable({startY:y,head:[['Date','Month','Amount','Type','Status']],body:body.length?body:[['No contributions','','','','']],styles:{fontSize:8},headStyles:{fillColor:[30,132,73]},
+    didParseCell:h=>{if(h.section==='body'&&h.column.index===4&&String(h.cell.raw).indexOf('NOT FULLY')===0){h.cell.styles.textColor=[200,30,30];}}});
+  y=doc.lastAutoTable.finalY+8;
+  if((D.loans||[]).length){doc.setFontSize(11);doc.text('Loans',14,y);
+    doc.autoTable({startY:y+2,head:[['Loan','Amount','Rate','Start','Due','Status','Balance']],body:D.loans.map(l=>[l.id,money(l.amount),l.interestRate+'%',fdate(l.startDate),fdate(l.dueDate),l.status,money(l.currentBalance)]),styles:{fontSize:8},headStyles:{fillColor:[30,132,73]}});
+    y=doc.lastAutoTable.finalY+8;}
+  if((D.repayments||[]).length){doc.setFontSize(11);doc.text('Repayments',14,y);
+    doc.autoTable({startY:y+2,head:[['Date','Loan','Amount','Type']],body:D.repayments.map(r=>[fdate(r.date),r.loanId,money(r.amount),r.paymentType||'']),styles:{fontSize:8},headStyles:{fillColor:[30,132,73]}});}
+  doc.save('statement-'+(m.name||'member').replace(/\s+/g,'_')+'.pdf');
+}
+$('loginBtn').addEventListener('click',async()=>{
+  $('err').textContent='';const b=$('loginBtn');b.disabled=true;
+  const {data,error}=await sb.auth.signInWithPassword({email:$('email').value.trim(),password:$('pass').value});
+  b.disabled=false;
+  if(error){$('err').textContent='Incorrect email or password.';return;}
+  load(data.user);
+});
+$('pass').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click();});
+$('outBtn').addEventListener('click',async()=>{await sb.auth.signOut();D=null;$('pass').value='';show('login');});
+$('pdfBtn').addEventListener('click',pdf);
+sb.auth.getSession().then(({data})=>{if(data.session)load(data.session.user);else show('login');});
+})();
+</script>
+</body>
+</html>
